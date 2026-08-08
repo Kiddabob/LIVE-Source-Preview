@@ -1,0 +1,43 @@
+{
+  "dependencies": {
+    "obs-studio": {
+      "version": "32.2.1",
+      "baseUrl": "https://github.com/obsproject/obs-studio/archive/refs/tags",
+      "label": "OBS sources",
+      "hashes": {
+        "macos": "",
+        "windows-x64": "db034bc3d2c137ec7f1809cbef4fc90c8948652b90a860078410482457d8a574"
+      }
+    },
+    "prebuilt": {
+      "version": "2026-06-02",
+      "baseUrl": "https://github.com/obsproject/obs-deps/releases/download",
+      "label": "Pre-Built obs-deps",
+      "hashes": {
+        "macos": "",
+        "windows-x64": "9ed086ba79fb174401f7578a82812a161b3c1abb9edb02f85bac8f00253d798f"
+      }
+    },
+    "qt6": {
+      "version": "2025-07-11",
+      "baseUrl": "https://github.com/obsproject/obs-deps/releases/download",
+      "label": "Pre-Built Qt6",
+      "hashes": {
+        "macos": "d3f5f04b6ea486e032530bdf0187cbda9a54e0a49621a4c8ba984c5023998867",
+        "windows-x64": "0e76bf0555dd5382838850b748d3dcfab44a1e1058441309ab54e1a65b156d0a"
+      },
+      "debugSymbols": {
+        "windows-x64": "11b7be92cf66a273299b8f3515c07a5cfb61614b59a4e67f7fc5ecba5e2bdf21"
+      }
+    }
+  },
+  "platformConfig": {
+    "macos": { "bundleId": "com.livesourcepreview.obs" }
+  },
+  "name": "live-source-preview",
+  "displayName": "Live Source Preview",
+  "version": "1.0.0",
+  "author": "Kiddabob",
+  "website": "https://github.com/Kiddabob/LIVE-Source-Preview",
+  "email": "Kiddabob@users.noreply.github.com"
+}

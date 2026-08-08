@@ -1,0 +1,40 @@
+LIVE SOURCE PREVIEW - OBS BACKUP / RECOVERY
+===========================================
+
+INSTALL
+-------
+1. Close OBS Studio completely.
+2. Run the Live Source Preview installer as normal.
+3. Choose "Install or update Live Source Preview".
+4. Before the plugin DLL is copied, the installer creates a timestamped full
+   backup of the OBS Studio PROGRAM directory.
+5. If that program backup fails, installation stops before OBS is changed.
+
+QUICK RECOVERY IF OBS WILL NOT START
+------------------------------------
+1. Make sure OBS is closed.
+2. Open:
+      Start > Live Source Preview > Restore OBS Backup
+3. Confirm the backup and restore destination shown by the installer.
+4. Continue. The most recent OBS program-folder snapshot is mirrored back.
+
+WHAT AUTOMATIC RESTORE DOES NOT CHANGE
+--------------------------------------
+Automatic restore does NOT overwrite the current OBS scene collections or
+profiles in %APPDATA%\obs-studio.
+
+The installer does retain a separate safety copy of the installing user's:
+  * basic\scenes
+  * basic\profiles
+  * global.ini
+inside the timestamped backup folder for manual emergency recovery.
+
+BACKUP LOCATION
+---------------
+C:\ProgramData\Live Source Preview\OBS Backups\<timestamp>
+
+IMPORTANT
+---------
+A full program-folder restore also rolls back other OBS plugins/program files
+that were installed after that backup snapshot. The restore screen shows which
+snapshot and OBS installation path will be used before restoration begins.
