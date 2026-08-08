@@ -1,6 +1,6 @@
 # Live Source Preview
 
-A third-party plugin for OBS Studio that adds optional live video previews directly to individual rows in the **Sources** dock.
+Live Source Preview is a Windows plugin for OBS Studio that displays a live video preview directly underneath sources in the OBS Sources list. It can keep hidden sources active, allowing capture cards, cameras, browser sources and nested scenes to be checked before they are made visible on stream.
 
 > Live Source Preview is an independent third-party plugin and is not affiliated with or endorsed by the OBS Project.
 
