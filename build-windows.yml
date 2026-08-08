@@ -1,0 +1,29 @@
+name: Build Windows plugin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build plugin and installer
+        shell: pwsh
+        run: ./scripts/Build-Windows.ps1 -Configuration RelWithDebInfo
+
+      - name: Upload plugin package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Live-Source-Preview-Windows-x64
+          path: |
+            dist/obs-plugins/64bit/live-source-preview.dll
+            dist/*-Setup.exe

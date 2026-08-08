@@ -1,18 +1,18 @@
-# Live Source Preview 1.0.0
+# Live Source Preview 1.0.1
 
-First public release.
+Small visual hotfix for the first public release.
 
-## Highlights
+## Fixed
 
-- Adds **Live Preview in Sources List** to video-source right-click menus.
-- Displays a 160×90 live preview directly below the source's normal OBS controls.
-- Keeps monitored sources live even when their scene-item eye is off.
-- Supports nested Scene and Group sources without freezing when hidden.
-- Stores enabled previews by source UUID.
-- Correctly expands only preview-enabled Sources-list rows.
-- Windows x64 build targeting OBS Studio 32.2.1.
-- Includes a recovery-aware installer that backs up the OBS program directory before installation and provides a Start Menu restore shortcut.
+- Adds 6 px of bottom clearance beneath inline live previews in the OBS Sources list.
+- Prevents the following source-row separator/border from appearing behind or through the bottom edge of the live preview.
+- Keeps the existing 160×90 preview size, hidden-source monitoring, nested Scene/Group activation and per-row sizing behaviour unchanged.
+
+## Compatibility
+
+- Windows x64
+- Targeted and tested against OBS Studio 32.2.1
 
 ## Upgrade note
 
-Version 1.0.0 is the public-release version of the tested 0.1.x development line. No intentional functional change was made from the final tested 0.1.6 behaviour; the release primarily updates public metadata, documentation and packaging.
+This is a layout-only hotfix over v1.0.0. No rendering, activation, persistence, backup or recovery behaviour was intentionally changed.

@@ -1,10 +1,10 @@
 # Live Source Preview
 
-Live Source Preview is a Windows plugin for OBS Studio that displays a live video preview directly underneath sources in the OBS Sources list. It can keep hidden sources active, allowing capture cards, cameras, browser sources and nested scenes to be checked before they are made visible on stream.
+A third-party plugin for OBS Studio that adds optional live video previews directly to individual rows in the **Sources** dock.
 
 > Live Source Preview is an independent third-party plugin and is not affiliated with or endorsed by the OBS Project.
 
-**Release:** 1.0.0  
+**Release:** 1.0.1  
 **Platform:** Windows x64  
 **Tested with:** OBS Studio 32.2.1
 
@@ -22,6 +22,7 @@ The preview is designed for checking a source **before making it visible in the 
 - Monitored sources are kept active while Live Preview is enabled, including nested **Scene** and **Group** sources.
 - Enabled state is stored by source UUID with the current scene collection.
 - Only preview-enabled rows become taller; ordinary Sources-list rows keep their native height.
+- Expanded preview rows include a small bottom clearance so OBS row separators stay below the preview.
 - Video sources only.
 - Sources nested inside expanded OBS Groups are supported.
 
@@ -92,7 +93,7 @@ Expected outputs:
 
 ```text
 dist\obs-plugins\64bit\live-source-preview.dll
-dist\Live-Source-Preview-v1.0.0-Windows-x64-Setup.exe
+dist\Live-Source-Preview-v1.0.1-Windows-x64-Setup.exe
 ```
 
 For local DLL installation without creating the installer:
@@ -117,7 +118,7 @@ The workflow also runs on pushes to `main`/`master` and tags beginning with `v`.
 
 ## Compatibility
 
-Version 1.0.0 targets **OBS Studio 32.2.1 on Windows x64**.
+Version 1.0.1 targets **OBS Studio 32.2.1 on Windows x64**.
 
 The rendering uses public libobs APIs, but the Sources-list integration necessarily interacts with OBS's Qt frontend widgets because the frontend API does not expose a dedicated source-context-menu extension point. A future OBS UI change may therefore require a compatibility update.
 

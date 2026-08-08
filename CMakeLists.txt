@@ -12,7 +12,7 @@ include(defaults)
 include(helpers)
 
 if(NOT WIN32)
-  message(FATAL_ERROR "Live Source Preview 1.0.0 currently targets Windows x64 only.")
+  message(FATAL_ERROR "Live Source Preview 1.0.1 currently targets Windows x64 only.")
 endif()
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)

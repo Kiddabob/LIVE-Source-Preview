@@ -1,0 +1,7 @@
+.obs-template/
+build*/
+release/
+dist/
+.vs/
+*.user
+*.suo

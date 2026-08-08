@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1 - 2026-08-08
+
+- Added 6 px of bottom clearance below inline previews.
+- Fixed the following Sources-list row separator/border appearing behind the preview's lower edge.
+- No intentional changes to live rendering, hidden-source activation, persistence, installer backup or recovery behaviour.
+
 ## 1.0.0 - 2026-08-08
 
 - First public release.
