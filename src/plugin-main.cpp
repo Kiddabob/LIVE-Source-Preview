@@ -16,7 +16,7 @@ MODULE_EXPORT const char *obs_module_name(void)
 
 MODULE_EXPORT const char *obs_module_description(void)
 {
-    return "Adds optional live video previews directly to OBS Sources-list rows.";
+    return "Adds scene-specific live video previews and optional quick-toggle controls to OBS Sources-list rows.";
 }
 
 static std::unique_ptr<LivePreviewManager> g_manager;
@@ -34,7 +34,7 @@ bool obs_module_load(void)
     g_manager->start();
     return true;
 #else
-    blog(LOG_ERROR, "[Live Source Preview] Version 1.0.0 currently supports Windows x64 only.");
+    blog(LOG_ERROR, "[Live Source Preview] Version 1.1.0 currently supports Windows x64 only.");
     return false;
 #endif
 }

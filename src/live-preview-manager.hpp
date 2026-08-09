@@ -3,6 +3,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include <QModelIndex>
 #include <QObject>
@@ -19,6 +20,7 @@ class QListView;
 class QMainWindow;
 class QMenu;
 class QWidget;
+class LivePreviewToggleButton;
 class LivePreviewWidget;
 class LivePreviewSizingDelegate;
 
@@ -43,26 +45,32 @@ private:
     void notifyRowSizeHintChanged(const QModelIndex &index);
     void scheduleRefresh(int delayMs = 0);
     void refreshRows();
-    void refreshRowsUnder(const QModelIndex &parent);
-    void clearInjectedPreviews();
-    void clearInjectedPreviewsUnder(const QModelIndex &parent);
+    void clearInjectedUi();
 
-    obs_source_t *sourceForIndex(const QModelIndex &index) const;
-    QString sourceNameForIndex(const QModelIndex &index) const;
-    QString sourceUuid(obs_source_t *source) const;
+    static bool collectSceneItemCallback(obs_scene_t *scene, obs_sceneitem_t *item, void *param);
+    std::vector<obs_sceneitem_t *> currentSceneItems() const;
+    obs_sceneitem_t *sceneItemForIndex(const QModelIndex &index) const;
+    static void releaseSceneItems(std::vector<obs_sceneitem_t *> &items);
 
-    bool isPreviewEnabled(const QString &uuid) const;
-    void setPreviewEnabled(const QString &uuid, bool enabled);
+    static QString sourceUuid(obs_source_t *source);
+    static bool sceneItemBool(obs_sceneitem_t *item, const char *key);
+    void setSceneItemBool(obs_sceneitem_t *item, const char *key, bool value);
+
     void injectPreviewForRow(const QModelIndex &index, QWidget *rowWidget, obs_source_t *source);
     void positionPreviewForRow(const QModelIndex &index, QWidget *rowWidget, LivePreviewWidget *preview);
     void removePreviewFromRow(const QModelIndex &index, QWidget *rowWidget);
     void restoreRowHeight(QWidget *rowWidget);
 
+    void syncQuickButtonForRow(const QModelIndex &index, QWidget *rowWidget, obs_sceneitem_t *item,
+                               bool shouldShowButton, bool previewEnabled);
+    void removeQuickButtonFromRow(QWidget *rowWidget);
+
     void maybeInjectContextAction(QMenu *menu);
     QModelIndex contextIndexUnderCursor() const;
 
-    void saveState(obs_data_t *saveData) const;
-    void loadState(obs_data_t *saveData);
+    void loadLegacyState(obs_data_t *saveData);
+    void saveMigrationState(obs_data_t *saveData) const;
+    void migrateLegacySettingsIfNeeded(const std::vector<obs_sceneitem_t *> &items);
 
     QPointer<QMainWindow> mainWindow_;
     QPointer<QListView> sourceTree_;
@@ -73,6 +81,7 @@ private:
     QTimer refreshTimer_;
     bool started_ = false;
 
-    mutable std::mutex enabledMutex_;
-    std::unordered_set<std::string> enabledUuids_;
+    mutable std::mutex migrationMutex_;
+    std::unordered_set<std::string> pendingLegacyUuids_;
+    bool legacyMigrationComplete_ = false;
 };

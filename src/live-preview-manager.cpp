@@ -1,25 +1,26 @@
 #include "live-preview-manager.hpp"
+#include "live-preview-toggle-button.hpp"
 #include "live-preview-widget.hpp"
 
 #include <algorithm>
 #include <utility>
 
+#include <QAbstractButton>
 #include <QAbstractItemDelegate>
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
-#include <QByteArray>
 #include <QCursor>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHelpEvent>
-#include <QLabel>
 #include <QListView>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMetaObject>
 #include <QPainter>
+#include <QPersistentModelIndex>
 #include <QPoint>
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
@@ -28,8 +29,16 @@
 #include <util/base.h>
 
 namespace {
-constexpr const char *kSavedArrayKey = "live_source_preview_enabled_sources";
-constexpr const char *kSavedUuidKey = "uuid";
+constexpr const char *kPreviewEnabledKey = "live_source_preview_enabled";
+constexpr const char *kQuickButtonKey = "live_source_preview_quick_button";
+
+// v1.0.x stored enabled previews globally by source UUID in plugin save data.
+// v1.1.0 migrates those settings once onto the scene items in the scene that
+// is active when the new version first loads.
+constexpr const char *kLegacySavedArrayKey = "live_source_preview_enabled_sources";
+constexpr const char *kLegacySavedUuidKey = "uuid";
+constexpr const char *kLegacyMigrationCompleteKey = "live_source_preview_scene_item_migration_complete";
+
 constexpr const char *kMenuMarker = "liveSourcePreviewMenuInjected";
 constexpr const char *kOriginalMinimumHeight = "liveSourcePreviewOriginalMinimumHeight";
 constexpr const char *kOriginalRowHeight = "liveSourcePreviewOriginalRowHeight";
@@ -42,15 +51,14 @@ constexpr const char *kDesiredRowHeight = "liveSourcePreviewDesiredRowHeight";
 constexpr int kPreviewWidth = 160;
 constexpr int kPreviewHeight = 90;
 constexpr int kPreviewGap = 4;
+constexpr int kPreviewBottomPadding = 6;
 constexpr int kRefreshIntervalMs = 400;
 }
 
 // QListView lays out rows from its item delegate's sizeHint(), independently
-// of the QWidget installed for an index.  Merely increasing SourceTreeItem's
-// minimum height therefore makes the preview widget larger without moving the
-// following model row.  This proxy delegate preserves OBS's native delegate
-// behaviour while allowing only preview-enabled rows to advertise a taller
-// item rectangle.
+// of the QWidget installed for an index. This proxy delegate preserves OBS's
+// native delegate behaviour while allowing only preview-enabled rows to
+// advertise a taller item rectangle.
 class LivePreviewSizingDelegate final : public QStyledItemDelegate {
 public:
     LivePreviewSizingDelegate(QAbstractItemDelegate *baseDelegate, QListView *view, QObject *parent)
@@ -174,7 +182,7 @@ void LivePreviewManager::start()
     refreshTimer_.start();
     scheduleRefresh();
 
-    blog(LOG_INFO, "[Live Source Preview] Loaded.");
+    blog(LOG_INFO, "[Live Source Preview] Loaded v1.1.0.");
 }
 
 void LivePreviewManager::stop()
@@ -184,7 +192,7 @@ void LivePreviewManager::stop()
 
     started_ = false;
     refreshTimer_.stop();
-    clearInjectedPreviews();
+    clearInjectedUi();
 
     if (QApplication::instance())
         QApplication::instance()->removeEventFilter(this);
@@ -213,15 +221,30 @@ void LivePreviewManager::frontendEventCallback(enum obs_frontend_event event, vo
 
     switch (event) {
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
-    case OBS_FRONTEND_EVENT_SCENE_CHANGED:
-    case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
     case OBS_FRONTEND_EVENT_THEME_CHANGED:
         self->scheduleRefresh(50);
         break;
-    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
-        QMetaObject::invokeMethod(self, [self]() { self->clearInjectedPreviews(); }, Qt::QueuedConnection);
+
+    case OBS_FRONTEND_EVENT_SCENE_CHANGED:
+    case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
+        // Release active preview references immediately when leaving a scene,
+        // then rebuild from that scene's own scene-item settings.
+        QMetaObject::invokeMethod(
+            self,
+            [self]() {
+                if (!self->started_)
+                    return;
+                self->clearInjectedUi();
+                self->scheduleRefresh(25);
+            },
+            Qt::QueuedConnection);
         break;
+
+    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+        QMetaObject::invokeMethod(self, [self]() { self->clearInjectedUi(); }, Qt::QueuedConnection);
+        break;
+
     default:
         break;
     }
@@ -234,9 +257,9 @@ void LivePreviewManager::saveCallback(obs_data_t *saveData, bool saving, void *p
         return;
 
     if (saving)
-        self->saveState(saveData);
+        self->saveMigrationState(saveData);
     else
-        self->loadState(saveData);
+        self->loadLegacyState(saveData);
 }
 
 void LivePreviewManager::locateSourceTree()
@@ -251,7 +274,6 @@ void LivePreviewManager::locateSourceTree()
         return;
     }
 
-    // Restore the previous view before switching in case OBS rebuilt the dock.
     restoreSizingDelegate();
     sourceTree_ = tree;
 
@@ -270,7 +292,6 @@ void LivePreviewManager::installSizingDelegate()
     originalUniformItemSizes_ = sourceTree_->uniformItemSizes();
     uniformItemSizesCaptured_ = true;
 
-    // Per-row preview heights require non-uniform list item sizing.
     sourceTree_->setUniformItemSizes(false);
 
     sizingDelegate_ = new LivePreviewSizingDelegate(originalSourceDelegate_, sourceTree_, this);
@@ -308,44 +329,80 @@ void LivePreviewManager::scheduleRefresh(int delayMs)
     });
 }
 
-QString LivePreviewManager::sourceNameForIndex(const QModelIndex &index) const
+bool LivePreviewManager::collectSceneItemCallback(obs_scene_t *, obs_sceneitem_t *item, void *param)
 {
-    if (!index.isValid())
-        return {};
+    if (!item || !param)
+        return true;
 
-    QString name = index.data(Qt::AccessibleTextRole).toString();
-    if (!name.isEmpty())
-        return name;
+    auto *items = static_cast<std::vector<obs_sceneitem_t *> *>(param);
 
-    name = index.data(Qt::DisplayRole).toString();
-    if (!name.isEmpty())
-        return name;
+    // Match OBS SourceTreeModel's flattened ordering, including expanded
+    // group children. The group's own "collapsed" setting is scene-item UI
+    // state, so it is the correct source of truth here as well.
+    if (obs_sceneitem_is_group(item)) {
+        obs_data_t *privateSettings = obs_sceneitem_get_private_settings(item);
+        const bool collapsed = privateSettings ? obs_data_get_bool(privateSettings, "collapsed") : false;
+        if (privateSettings)
+            obs_data_release(privateSettings);
 
-    if (sourceTree_) {
-        QWidget *rowWidget = sourceTree_->indexWidget(index);
-        if (rowWidget) {
-            const auto labels = rowWidget->findChildren<QLabel *>();
-            for (QLabel *label : labels) {
-                if (label && !label->text().isEmpty())
-                    return label->text();
-            }
+        if (!collapsed) {
+            if (obs_scene_t *groupScene = obs_sceneitem_group_get_scene(item))
+                obs_scene_enum_items(groupScene, &LivePreviewManager::collectSceneItemCallback, items);
         }
     }
 
-    return {};
+    obs_sceneitem_addref(item);
+    items->insert(items->begin(), item);
+    return true;
 }
 
-obs_source_t *LivePreviewManager::sourceForIndex(const QModelIndex &index) const
+std::vector<obs_sceneitem_t *> LivePreviewManager::currentSceneItems() const
 {
-    const QString name = sourceNameForIndex(index);
-    if (name.isEmpty())
+    std::vector<obs_sceneitem_t *> items;
+
+    obs_source_t *sceneSource = nullptr;
+    if (obs_frontend_preview_program_mode_active())
+        sceneSource = obs_frontend_get_current_preview_scene();
+    if (!sceneSource)
+        sceneSource = obs_frontend_get_current_scene();
+    if (!sceneSource)
+        return items;
+
+    if (obs_scene_t *scene = obs_scene_from_source(sceneSource))
+        obs_scene_enum_items(scene, &LivePreviewManager::collectSceneItemCallback, &items);
+
+    obs_source_release(sceneSource);
+    return items;
+}
+
+obs_sceneitem_t *LivePreviewManager::sceneItemForIndex(const QModelIndex &index) const
+{
+    if (!index.isValid() || index.parent().isValid())
         return nullptr;
 
-    const QByteArray utf8 = name.toUtf8();
-    return obs_get_source_by_name(utf8.constData());
+    std::vector<obs_sceneitem_t *> items = currentSceneItems();
+    const int row = index.row();
+    if (row < 0 || static_cast<size_t>(row) >= items.size()) {
+        releaseSceneItems(items);
+        return nullptr;
+    }
+
+    obs_sceneitem_t *selected = items[static_cast<size_t>(row)];
+    items[static_cast<size_t>(row)] = nullptr;
+    releaseSceneItems(items);
+    return selected; // caller owns the reference acquired during enumeration
 }
 
-QString LivePreviewManager::sourceUuid(obs_source_t *source) const
+void LivePreviewManager::releaseSceneItems(std::vector<obs_sceneitem_t *> &items)
+{
+    for (obs_sceneitem_t *item : items) {
+        if (item)
+            obs_sceneitem_release(item);
+    }
+    items.clear();
+}
+
+QString LivePreviewManager::sourceUuid(obs_source_t *source)
 {
     if (!source)
         return {};
@@ -354,29 +411,31 @@ QString LivePreviewManager::sourceUuid(obs_source_t *source) const
     return uuid ? QString::fromUtf8(uuid) : QString{};
 }
 
-bool LivePreviewManager::isPreviewEnabled(const QString &uuid) const
+bool LivePreviewManager::sceneItemBool(obs_sceneitem_t *item, const char *key)
 {
-    if (uuid.isEmpty())
+    if (!item || !key)
         return false;
 
-    const std::string key = uuid.toStdString();
-    std::lock_guard<std::mutex> lock(enabledMutex_);
-    return enabledUuids_.contains(key);
+    obs_data_t *settings = obs_sceneitem_get_private_settings(item);
+    if (!settings)
+        return false;
+
+    const bool value = obs_data_get_bool(settings, key);
+    obs_data_release(settings);
+    return value;
 }
 
-void LivePreviewManager::setPreviewEnabled(const QString &uuid, bool enabled)
+void LivePreviewManager::setSceneItemBool(obs_sceneitem_t *item, const char *key, bool value)
 {
-    if (uuid.isEmpty())
+    if (!item || !key)
         return;
 
-    {
-        std::lock_guard<std::mutex> lock(enabledMutex_);
-        const std::string key = uuid.toStdString();
-        if (enabled)
-            enabledUuids_.insert(key);
-        else
-            enabledUuids_.erase(key);
-    }
+    obs_data_t *settings = obs_sceneitem_get_private_settings(item);
+    if (!settings)
+        return;
+
+    obs_data_set_bool(settings, key, value);
+    obs_data_release(settings);
 
     refreshRows();
     obs_frontend_save();
@@ -427,12 +486,9 @@ void LivePreviewManager::injectPreviewForRow(const QModelIndex &index, QWidget *
     preview->show();
     preview->raise();
 
-    // The Sources list uses persistent index widgets. Request a relayout after
-    // changing the row's minimum height so the preview occupies its own line.
     sourceTree_->doItemsLayout();
     sourceTree_->viewport()->update();
     scheduleRefresh(0);
-
 }
 
 void LivePreviewManager::positionPreviewForRow(const QModelIndex &index, QWidget *rowWidget, LivePreviewWidget *preview)
@@ -454,17 +510,15 @@ void LivePreviewManager::positionPreviewForRow(const QModelIndex &index, QWidget
     const int previewWidth = std::min(kPreviewWidth, availableWidth);
     const int previewHeight = std::max(54, qRound(static_cast<double>(previewWidth) * kPreviewHeight / kPreviewWidth));
 
-    // Reserve a dedicated band underneath OBS's native source controls. The
-    // preview is deliberately not inserted into OBS's QHBoxLayout, because
-    // doing so would push the source name/eye/lock controls sideways.
-    const int desiredRowHeight = originalRowHeight + previewHeight + kPreviewGap;
-    layout->setContentsMargins(left, top, right, bottom + previewHeight + kPreviewGap);
+    const int desiredRowHeight = originalRowHeight + previewHeight + kPreviewGap + kPreviewBottomPadding;
+    layout->setContentsMargins(left, top, right,
+                               bottom + previewHeight + kPreviewGap + kPreviewBottomPadding);
     rowWidget->setProperty(kDesiredRowHeight, desiredRowHeight);
     rowWidget->setMinimumHeight(std::max(rowWidget->property(kOriginalMinimumHeight).toInt(), desiredRowHeight));
     notifyRowSizeHintChanged(index);
 
     const int x = left + std::max(0, (rowWidget->width() - left - right - previewWidth) / 2);
-    const int y = std::max(top, rowWidget->height() - bottom - previewHeight);
+    const int y = std::max(top, rowWidget->height() - bottom - kPreviewBottomPadding - previewHeight);
     preview->setGeometry(x, y, previewWidth, previewHeight);
     preview->raise();
 }
@@ -524,6 +578,98 @@ void LivePreviewManager::removePreviewFromRow(const QModelIndex &index, QWidget 
     }
 }
 
+void LivePreviewManager::syncQuickButtonForRow(const QModelIndex &index, QWidget *rowWidget, obs_sceneitem_t *,
+                                                bool shouldShowButton, bool previewEnabled)
+{
+    if (!rowWidget)
+        return;
+
+    auto *button = rowWidget->findChild<LivePreviewToggleButton *>(QStringLiteral("LiveSourcePreviewQuickToggle"),
+                                                                   Qt::FindDirectChildrenOnly);
+
+    if (!shouldShowButton) {
+        if (button)
+            removeQuickButtonFromRow(rowWidget);
+        return;
+    }
+
+    if (!button) {
+        auto *layout = qobject_cast<QHBoxLayout *>(rowWidget->layout());
+        if (!layout)
+            return;
+
+        // OBS's lock control is the last native QAbstractButton in the row.
+        // Insert immediately before it so the quick toggle reads naturally as
+        // Visibility -> Live Preview -> Lock.
+        QAbstractButton *lockButton = nullptr;
+        int lockIndex = -1;
+        const auto nativeButtons = rowWidget->findChildren<QAbstractButton *>(QString{}, Qt::FindDirectChildrenOnly);
+        for (QAbstractButton *candidate : nativeButtons) {
+            if (!candidate || qobject_cast<LivePreviewToggleButton *>(candidate))
+                continue;
+            const int candidateIndex = layout->indexOf(candidate);
+            if (candidateIndex > lockIndex) {
+                lockIndex = candidateIndex;
+                lockButton = candidate;
+            }
+        }
+
+        button = new LivePreviewToggleButton(rowWidget);
+
+        // Match the native OBS control geometry rather than assuming every
+        // theme/DPI combination uses a 16x16 button. The custom glyph paints
+        // itself centred inside this geometry.
+        if (lockButton) {
+            QSize nativeSize = lockButton->size();
+            if (nativeSize.width() <= 0 || nativeSize.height() <= 0)
+                nativeSize = lockButton->sizeHint();
+            if (nativeSize.width() > 0 && nativeSize.height() > 0)
+                button->setFixedSize(nativeSize);
+        }
+
+        lockIndex = lockButton ? layout->indexOf(lockButton) : -1;
+        if (lockIndex >= 0)
+            layout->insertWidget(lockIndex, button, 0, Qt::AlignVCenter);
+        else
+            layout->addWidget(button, 0, Qt::AlignVCenter);
+
+        const QPersistentModelIndex persistentIndex(index);
+        connect(button, &QAbstractButton::clicked, this, [this, persistentIndex](bool checked) {
+            if (!persistentIndex.isValid())
+                return;
+
+            const QModelIndex currentIndex = persistentIndex;
+            obs_sceneitem_t *sceneItem = sceneItemForIndex(currentIndex);
+            if (!sceneItem)
+                return;
+
+            setSceneItemBool(sceneItem, kPreviewEnabledKey, checked);
+            obs_sceneitem_release(sceneItem);
+        });
+    }
+
+    button->blockSignals(true);
+    button->setChecked(previewEnabled);
+    button->syncTooltip();
+    button->blockSignals(false);
+    button->show();
+}
+
+void LivePreviewManager::removeQuickButtonFromRow(QWidget *rowWidget)
+{
+    if (!rowWidget)
+        return;
+
+    auto *button = rowWidget->findChild<LivePreviewToggleButton *>(QStringLiteral("LiveSourcePreviewQuickToggle"),
+                                                                   Qt::FindDirectChildrenOnly);
+    if (!button)
+        return;
+
+    if (auto *layout = qobject_cast<QHBoxLayout *>(rowWidget->layout()))
+        layout->removeWidget(button);
+    delete button;
+}
+
 void LivePreviewManager::refreshRows()
 {
     if (!started_ || !mainWindow_)
@@ -534,67 +680,60 @@ void LivePreviewManager::refreshRows()
     if (!sourceTree_ || !sourceTree_->model())
         return;
 
-    refreshRowsUnder(QModelIndex{});
-}
-
-void LivePreviewManager::refreshRowsUnder(const QModelIndex &parent)
-{
-    if (!sourceTree_ || !sourceTree_->model())
-        return;
+    std::vector<obs_sceneitem_t *> items = currentSceneItems();
+    migrateLegacySettingsIfNeeded(items);
 
     QAbstractItemModel *model = sourceTree_->model();
-    const int rows = model->rowCount(parent);
+    const int rows = model->rowCount(QModelIndex{});
+
     for (int row = 0; row < rows; ++row) {
-        const QModelIndex index = model->index(row, 0, parent);
+        const QModelIndex index = model->index(row, 0, QModelIndex{});
         QWidget *rowWidget = sourceTree_->indexWidget(index);
+        if (!rowWidget)
+            continue;
 
-        if (rowWidget) {
-            obs_source_t *source = sourceForIndex(index);
-            if (!source) {
-                removePreviewFromRow(index, rowWidget);
-            } else {
-                const uint32_t flags = obs_source_get_output_flags(source);
-                const QString uuid = sourceUuid(source);
-                const bool shouldShow = (flags & OBS_SOURCE_VIDEO) != 0 && isPreviewEnabled(uuid);
-
-                if (shouldShow)
-                    injectPreviewForRow(index, rowWidget, source);
-                else
-                    removePreviewFromRow(index, rowWidget);
-
-                obs_source_release(source);
-            }
+        obs_sceneitem_t *item = static_cast<size_t>(row) < items.size() ? items[static_cast<size_t>(row)] : nullptr;
+        if (!item) {
+            removePreviewFromRow(index, rowWidget);
+            removeQuickButtonFromRow(rowWidget);
+            continue;
         }
 
-        // SourceTree can expose group contents as child model indexes. Walk
-        // them as well so previews work identically inside expanded groups.
-        if (model->hasChildren(index))
-            refreshRowsUnder(index);
+        obs_source_t *source = obs_sceneitem_get_source(item);
+        if (!source) {
+            removePreviewFromRow(index, rowWidget);
+            removeQuickButtonFromRow(rowWidget);
+            continue;
+        }
+
+        const bool videoCapable = (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
+        const bool previewEnabled = videoCapable && sceneItemBool(item, kPreviewEnabledKey);
+        const bool quickButtonVisible = videoCapable && sceneItemBool(item, kQuickButtonKey);
+
+        if (previewEnabled)
+            injectPreviewForRow(index, rowWidget, source);
+        else
+            removePreviewFromRow(index, rowWidget);
+
+        syncQuickButtonForRow(index, rowWidget, item, quickButtonVisible, previewEnabled);
     }
+
+    releaseSceneItems(items);
 }
 
-void LivePreviewManager::clearInjectedPreviews()
-{
-    if (!sourceTree_ || !sourceTree_->model())
-        return;
-
-    clearInjectedPreviewsUnder(QModelIndex{});
-}
-
-void LivePreviewManager::clearInjectedPreviewsUnder(const QModelIndex &parent)
+void LivePreviewManager::clearInjectedUi()
 {
     if (!sourceTree_ || !sourceTree_->model())
         return;
 
     QAbstractItemModel *model = sourceTree_->model();
-    const int rows = model->rowCount(parent);
+    const int rows = model->rowCount(QModelIndex{});
     for (int row = 0; row < rows; ++row) {
-        const QModelIndex index = model->index(row, 0, parent);
-        if (QWidget *rowWidget = sourceTree_->indexWidget(index))
+        const QModelIndex index = model->index(row, 0, QModelIndex{});
+        if (QWidget *rowWidget = sourceTree_->indexWidget(index)) {
             removePreviewFromRow(index, rowWidget);
-
-        if (model->hasChildren(index))
-            clearInjectedPreviewsUnder(index);
+            removeQuickButtonFromRow(rowWidget);
+        }
     }
 }
 
@@ -615,9 +754,6 @@ void LivePreviewManager::maybeInjectContextAction(QMenu *menu)
     if (!menu || !mainWindow_ || menu->property(kMenuMarker).toBool())
         return;
 
-    // OBS's source popup menu is currently created with the main OBS window as
-    // its parent. Requiring both that parent and a Sources-row under the cursor
-    // keeps us out of unrelated OBS menus.
     if (menu->parentWidget() != mainWindow_)
         return;
 
@@ -628,76 +764,150 @@ void LivePreviewManager::maybeInjectContextAction(QMenu *menu)
     if (!index.isValid())
         return;
 
-    obs_source_t *source = sourceForIndex(index);
-    if (!source)
+    obs_sceneitem_t *item = sceneItemForIndex(index);
+    if (!item)
         return;
 
-    const uint32_t flags = obs_source_get_output_flags(source);
-    const QString uuid = sourceUuid(source);
-    const QString sourceName = QString::fromUtf8(obs_source_get_name(source));
-
-    if ((flags & OBS_SOURCE_VIDEO) == 0 || uuid.isEmpty()) {
-        obs_source_release(source);
+    obs_source_t *source = obs_sceneitem_get_source(item);
+    if (!source || (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0) {
+        obs_sceneitem_release(item);
         return;
     }
 
+    const QString sourceName = QString::fromUtf8(obs_source_get_name(source));
+    const bool previewEnabled = sceneItemBool(item, kPreviewEnabledKey);
+    const bool quickButtonVisible = sceneItemBool(item, kQuickButtonKey);
+    obs_sceneitem_release(item);
+
     menu->setProperty(kMenuMarker, true);
     menu->addSeparator();
-    QAction *action = menu->addAction(QStringLiteral("Live Preview in Sources List"));
-    action->setCheckable(true);
-    action->setChecked(isPreviewEnabled(uuid));
-    action->setToolTip(QStringLiteral("Show a continuously live inline preview of %1 even when its scene-item eye is off. "
-                                      "While enabled, the preview keeps the source active so nested scenes and sources continue updating when hidden.")
-                               .arg(sourceName));
 
-    connect(action, &QAction::toggled, this, [this, uuid](bool checked) { setPreviewEnabled(uuid, checked); });
+    QMenu *previewMenu = menu->addMenu(QStringLiteral("Live Preview"));
 
-    obs_source_release(source);
+    QAction *enableAction = previewMenu->addAction(QStringLiteral("Enable Live Preview in This Scene"));
+    enableAction->setCheckable(true);
+    enableAction->setChecked(previewEnabled);
+    enableAction->setToolTip(
+        QStringLiteral("Show a continuously live inline preview of %1 for this scene item. The same source can have a different setting in other scenes.")
+            .arg(sourceName));
+
+    QAction *quickAction = previewMenu->addAction(QStringLiteral("Show Quick Toggle Button"));
+    quickAction->setCheckable(true);
+    quickAction->setChecked(quickButtonVisible);
+    quickAction->setToolTip(
+        QStringLiteral("Add a one-click Live Preview button beside the normal Visibility and Lock controls for this scene item."));
+
+    const QPersistentModelIndex persistentIndex(index);
+
+    connect(enableAction, &QAction::toggled, this, [this, persistentIndex](bool checked) {
+        if (!persistentIndex.isValid())
+            return;
+        const QModelIndex currentIndex = persistentIndex;
+        obs_sceneitem_t *sceneItem = sceneItemForIndex(currentIndex);
+        if (!sceneItem)
+            return;
+        setSceneItemBool(sceneItem, kPreviewEnabledKey, checked);
+        obs_sceneitem_release(sceneItem);
+    });
+
+    connect(quickAction, &QAction::toggled, this, [this, persistentIndex](bool checked) {
+        if (!persistentIndex.isValid())
+            return;
+        const QModelIndex currentIndex = persistentIndex;
+        obs_sceneitem_t *sceneItem = sceneItemForIndex(currentIndex);
+        if (!sceneItem)
+            return;
+        setSceneItemBool(sceneItem, kQuickButtonKey, checked);
+        obs_sceneitem_release(sceneItem);
+    });
 }
 
-void LivePreviewManager::saveState(obs_data_t *saveData) const
+void LivePreviewManager::loadLegacyState(obs_data_t *saveData)
 {
-    obs_data_array_t *array = obs_data_array_create();
+    std::unordered_set<std::string> legacy;
+    const bool alreadyMigrated = obs_data_get_bool(saveData, kLegacyMigrationCompleteKey);
+
+    if (!alreadyMigrated) {
+        obs_data_array_t *array = obs_data_get_array(saveData, kLegacySavedArrayKey);
+        if (array) {
+            const size_t count = obs_data_array_count(array);
+            for (size_t i = 0; i < count; ++i) {
+                obs_data_t *entry = obs_data_array_item(array, i);
+                if (!entry)
+                    continue;
+
+                const char *uuid = obs_data_get_string(entry, kLegacySavedUuidKey);
+                if (uuid && *uuid)
+                    legacy.emplace(uuid);
+
+                obs_data_release(entry);
+            }
+            obs_data_array_release(array);
+        }
+    }
 
     {
-        std::lock_guard<std::mutex> lock(enabledMutex_);
-        for (const std::string &uuid : enabledUuids_) {
+        std::lock_guard<std::mutex> lock(migrationMutex_);
+        pendingLegacyUuids_ = std::move(legacy);
+        legacyMigrationComplete_ = alreadyMigrated || pendingLegacyUuids_.empty();
+    }
+
+    scheduleRefresh(50);
+}
+
+void LivePreviewManager::saveMigrationState(obs_data_t *saveData) const
+{
+    std::lock_guard<std::mutex> lock(migrationMutex_);
+    obs_data_set_bool(saveData, kLegacyMigrationCompleteKey, legacyMigrationComplete_);
+
+    // Until migration has run, preserve the old UUID list so a save during
+    // startup cannot discard it. Once migrated, save an empty legacy array.
+    obs_data_array_t *array = obs_data_array_create();
+    if (!legacyMigrationComplete_) {
+        for (const std::string &uuid : pendingLegacyUuids_) {
             obs_data_t *entry = obs_data_create();
-            obs_data_set_string(entry, kSavedUuidKey, uuid.c_str());
+            obs_data_set_string(entry, kLegacySavedUuidKey, uuid.c_str());
             obs_data_array_push_back(array, entry);
             obs_data_release(entry);
         }
     }
-
-    obs_data_set_array(saveData, kSavedArrayKey, array);
+    obs_data_set_array(saveData, kLegacySavedArrayKey, array);
     obs_data_array_release(array);
 }
 
-void LivePreviewManager::loadState(obs_data_t *saveData)
+void LivePreviewManager::migrateLegacySettingsIfNeeded(const std::vector<obs_sceneitem_t *> &items)
 {
-    std::unordered_set<std::string> loaded;
-    obs_data_array_t *array = obs_data_get_array(saveData, kSavedArrayKey);
+    std::unordered_set<std::string> legacy;
+    {
+        std::lock_guard<std::mutex> lock(migrationMutex_);
+        if (legacyMigrationComplete_)
+            return;
+        legacy = pendingLegacyUuids_;
+    }
 
-    if (array) {
-        const size_t count = obs_data_array_count(array);
-        for (size_t i = 0; i < count; ++i) {
-            obs_data_t *entry = obs_data_array_item(array, i);
-            if (!entry)
-                continue;
+    for (obs_sceneitem_t *item : items) {
+        if (!item)
+            continue;
 
-            const char *uuid = obs_data_get_string(entry, kSavedUuidKey);
-            if (uuid && *uuid)
-                loaded.emplace(uuid);
+        obs_source_t *source = obs_sceneitem_get_source(item);
+        const QString uuid = sourceUuid(source);
+        if (uuid.isEmpty() || !legacy.contains(uuid.toStdString()))
+            continue;
 
-            obs_data_release(entry);
+        obs_data_t *settings = obs_sceneitem_get_private_settings(item);
+        if (settings) {
+            obs_data_set_bool(settings, kPreviewEnabledKey, true);
+            obs_data_release(settings);
         }
-        obs_data_array_release(array);
     }
 
     {
-        std::lock_guard<std::mutex> lock(enabledMutex_);
-        enabledUuids_ = std::move(loaded);
+        std::lock_guard<std::mutex> lock(migrationMutex_);
+        pendingLegacyUuids_.clear();
+        legacyMigrationComplete_ = true;
     }
 
-    scheduleRefresh(50);
+    blog(LOG_INFO,
+         "[Live Source Preview] Migrated v1.0.x source-level preview settings onto the current scene's scene items.");
+    QTimer::singleShot(0, this, []() { obs_frontend_save(); });
 }

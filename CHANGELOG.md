@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 - 2026-08-08
+
+- Changed Live Preview persistence from global source UUIDs to OBS scene-item private settings, allowing the same source to have different preview states in different scenes.
+- Added an optional one-click Live Preview quick-toggle button beside the native Visibility and Lock controls.
+- Refined the unreleased quick-toggle UI so ON is bright, OFF is subdued, and the custom icon is centred to match the native OBS control geometry across themes/DPI settings.
+- Added a Live Preview right-click submenu with separate per-scene-item options for enabling the preview and showing the quick button.
+- Added one-time migration of v1.0.x UUID-based enabled previews onto matching items in the scene active when v1.1.0 first loads.
+- Retained hidden-source activation, nested Scene/Group support, 160x90 previews, per-row sizing and installer backup/recovery behaviour.
+
 ## 1.0.1 - 2026-08-08
 
 - Added 6 px of bottom clearance below inline previews.
