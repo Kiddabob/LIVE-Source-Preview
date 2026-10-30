@@ -12,7 +12,7 @@ include(defaults)
 include(helpers)
 
 if(NOT WIN32)
-  message(FATAL_ERROR "Live Source Preview 1.1.0 currently targets Windows x64 only.")
+  message(FATAL_ERROR "Live Source Preview 1.3.0 currently targets Windows x64 only.")
 endif()
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)
@@ -39,6 +39,7 @@ target_sources(
     src/live-preview-toggle-button.hpp
     src/live-preview-widget.cpp
     src/live-preview-widget.hpp
+    src/source-list-bridge.hpp
 )
 
 if(MSVC)

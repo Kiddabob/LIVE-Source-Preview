@@ -54,7 +54,7 @@ Write-Host 'Downloading the official OBS plugin template/build helpers...' -Fore
 git clone --depth 1 https://github.com/obsproject/obs-plugintemplate.git $TemplateRoot
 
 # The current OBS template's Windows helper requests VERSION.zip for obs-studio.
-# This project pins OBS 32.2.1 using the published GitHub source tar.gz SHA-256,
+# This project pins OBS 32.2.2 using the published GitHub source tar.gz SHA-256,
 # so switch only that archive filename before invoking the official helper.
 $windowsBuildspecHelper = Join-Path $TemplateRoot 'cmake\windows\buildspec.cmake'
 $helperText = Get-Content $windowsBuildspecHelper -Raw
@@ -74,7 +74,7 @@ Copy-Item (Join-Path $ProjectRoot 'src') $TemplateRoot -Recurse -Force
 Push-Location $TemplateRoot
 try {
     $env:CI = '1'
-    Write-Host 'Building Live Source Preview against OBS 32.2.1...' -ForegroundColor Cyan
+    Write-Host 'Building Live Source Preview against OBS 32.2.2...' -ForegroundColor Cyan
     & pwsh -NoProfile -ExecutionPolicy Bypass -File '.github/scripts/Build-Windows.ps1' -Configuration $Configuration
     if ($LASTEXITCODE -ne 0) { throw "OBS template build failed with exit code $LASTEXITCODE" }
 }

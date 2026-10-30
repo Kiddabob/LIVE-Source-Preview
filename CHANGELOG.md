@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 - 2026-10-30
+
+- Added support for inline previews and quick toggles in Scene Sources Dock's additional source lists.
+- Stopped clearing a freshly created native preview when an OBS scene transition completes.
+- Coalesced refresh requests and batched layout updates to reduce repeated work when several previews load.
+- Kept preview settings per scene item and retained hidden-source monitoring.
+- Updated the Windows build dependencies to OBS Studio 32.2.2 and its Qt 6.11.1 SDK.
+
 ## 1.1.0 - 2026-08-08
 
 - Changed Live Preview persistence from global source UUIDs to OBS scene-item private settings, allowing the same source to have different preview states in different scenes.

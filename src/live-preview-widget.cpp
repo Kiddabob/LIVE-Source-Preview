@@ -209,6 +209,7 @@ void LivePreviewWidget::drawCallback(void *data, uint32_t cx, uint32_t cy)
     // reference for its lifetime, so sources nested inside Scene/Group sources
     // remain active even when this source's normal scene-item eye is off.
     obs_source_video_render(self->source_);
+    self->renderedFrames_.fetch_add(1, std::memory_order_relaxed);
 
     gs_matrix_pop();
     gs_projection_pop();

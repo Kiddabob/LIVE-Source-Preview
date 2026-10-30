@@ -34,7 +34,7 @@ bool obs_module_load(void)
     g_manager->start();
     return true;
 #else
-    blog(LOG_ERROR, "[Live Source Preview] Version 1.1.0 currently supports Windows x64 only.");
+    blog(LOG_ERROR, "[Live Source Preview] Version 1.3.0 currently supports Windows x64 only.");
     return false;
 #endif
 }

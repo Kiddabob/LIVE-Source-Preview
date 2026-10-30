@@ -1,5 +1,5 @@
 #define MyAppName "Live Source Preview"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "Kiddabob"
 #ifndef PluginDll
   #define PluginDll "..\\dist\\obs-plugins\\64bit\\live-source-preview.dll"

@@ -1,6 +1,7 @@
 #include "live-preview-manager.hpp"
 #include "live-preview-toggle-button.hpp"
 #include "live-preview-widget.hpp"
+#include "source-list-bridge.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -157,11 +158,23 @@ private:
     QPointer<QListView> view_;
 };
 
-LivePreviewManager::LivePreviewManager(QMainWindow *mainWindow) : QObject(mainWindow), mainWindow_(mainWindow)
+LivePreviewManager::LivePreviewManager(QMainWindow *mainWindow) : QObject(nullptr), mainWindow_(mainWindow)
 {
     refreshTimer_.setInterval(kRefreshIntervalMs);
     refreshTimer_.setSingleShot(false);
     connect(&refreshTimer_, &QTimer::timeout, this, [this]() { refreshRows(); });
+    scheduledRefreshTimer_.setSingleShot(true);
+    connect(&scheduledRefreshTimer_, &QTimer::timeout, this, [this]() {
+        if (started_)
+            refreshRows();
+    });
+}
+
+LivePreviewManager::LivePreviewManager(QMainWindow *mainWindow, QListView *pinnedView)
+    : LivePreviewManager(mainWindow)
+{
+    pinned_ = true;
+    sourceTree_ = pinnedView;
 }
 
 LivePreviewManager::~LivePreviewManager()
@@ -175,14 +188,16 @@ void LivePreviewManager::start()
         return;
 
     started_ = true;
-    locateSourceTree();
+    if (pinned_) installSizingDelegate();
+    else locateSourceTree();
     QApplication::instance()->installEventFilter(this);
+    if (pinned_) { scheduleRefresh(); return; }
     obs_frontend_add_event_callback(&LivePreviewManager::frontendEventCallback, this);
     obs_frontend_add_save_callback(&LivePreviewManager::saveCallback, this);
     refreshTimer_.start();
     scheduleRefresh();
 
-    blog(LOG_INFO, "[Live Source Preview] Loaded v1.1.0.");
+    blog(LOG_INFO, "[Live Source Preview] Loaded v1.3.0 with Scene Sources Dock support.");
 }
 
 void LivePreviewManager::stop()
@@ -192,13 +207,17 @@ void LivePreviewManager::stop()
 
     started_ = false;
     refreshTimer_.stop();
+    scheduledRefreshTimer_.stop();
+    pinnedManagers_.clear();
     clearInjectedUi();
 
     if (QApplication::instance())
         QApplication::instance()->removeEventFilter(this);
 
-    obs_frontend_remove_save_callback(&LivePreviewManager::saveCallback, this);
-    obs_frontend_remove_event_callback(&LivePreviewManager::frontendEventCallback, this);
+    if (!pinned_) {
+        obs_frontend_remove_save_callback(&LivePreviewManager::saveCallback, this);
+        obs_frontend_remove_event_callback(&LivePreviewManager::frontendEventCallback, this);
+    }
     restoreSizingDelegate();
     sourceTree_.clear();
 }
@@ -206,8 +225,13 @@ void LivePreviewManager::stop()
 bool LivePreviewManager::eventFilter(QObject *watched, QEvent *event)
 {
     if (event && event->type() == QEvent::Show) {
-        if (auto *menu = qobject_cast<QMenu *>(watched))
+        if (auto *menu = qobject_cast<QMenu *>(watched)) {
+            if (!pinned_) {
+                refreshPinnedViews();
+                for (auto &manager : pinnedManagers_) manager->maybeInjectContextAction(menu);
+            }
             maybeInjectContextAction(menu);
+        }
     }
 
     return QObject::eventFilter(watched, event);
@@ -220,6 +244,13 @@ void LivePreviewManager::frontendEventCallback(enum obs_frontend_event event, vo
         return;
 
     switch (event) {
+    case OBS_FRONTEND_EVENT_EXIT:
+        self->stop();
+        break;
+    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
+        self->pinnedManagers_.clear();
+        self->clearInjectedUi();
+        break;
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
     case OBS_FRONTEND_EVENT_THEME_CHANGED:
@@ -228,15 +259,15 @@ void LivePreviewManager::frontendEventCallback(enum obs_frontend_event event, vo
 
     case OBS_FRONTEND_EVENT_SCENE_CHANGED:
     case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
-        // Release active preview references immediately when leaving a scene,
-        // then rebuild from that scene's own scene-item settings.
+        // OBS rebuilds the native Sources rows when the preview scene changes.
+        // A program transition can finish later without changing those rows;
+        // clearing them here would destroy the preview that just appeared.
         QMetaObject::invokeMethod(
             self,
             [self]() {
                 if (!self->started_)
                     return;
-                self->clearInjectedUi();
-                self->scheduleRefresh(25);
+                self->scheduleRefresh();
             },
             Qt::QueuedConnection);
         break;
@@ -264,7 +295,7 @@ void LivePreviewManager::saveCallback(obs_data_t *saveData, bool saving, void *p
 
 void LivePreviewManager::locateSourceTree()
 {
-    if (!mainWindow_)
+    if (!mainWindow_ || pinned_)
         return;
 
     auto *tree = mainWindow_->findChild<QListView *>(QStringLiteral("sources"));
@@ -283,6 +314,24 @@ void LivePreviewManager::locateSourceTree()
     }
 }
 
+void LivePreviewManager::refreshPinnedViews()
+{
+    if (pinned_ || !mainWindow_) return;
+    pinnedManagers_.erase(std::remove_if(pinnedManagers_.begin(), pinnedManagers_.end(),
+        [](const auto &manager) { return !manager->sourceTree_; }), pinnedManagers_.end());
+    for (auto *view : mainWindow_->findChildren<QListView *>()) {
+        if (view->property(scene_sources_bridge::viewVersionProperty).toInt() != 1) continue;
+        const auto found = std::find_if(pinnedManagers_.begin(), pinnedManagers_.end(),
+            [view](const auto &manager) { return manager->sourceTree_ == view; });
+        if (found == pinnedManagers_.end()) {
+            auto manager = std::make_unique<LivePreviewManager>(mainWindow_, view);
+            manager->start();
+            pinnedManagers_.push_back(std::move(manager));
+        }
+    }
+    for (auto &manager : pinnedManagers_) manager->refreshRows();
+}
+
 void LivePreviewManager::installSizingDelegate()
 {
     if (!sourceTree_ || sizingDelegate_)
@@ -296,10 +345,25 @@ void LivePreviewManager::installSizingDelegate()
 
     sizingDelegate_ = new LivePreviewSizingDelegate(originalSourceDelegate_, sourceTree_, this);
     sourceTree_->setItemDelegate(sizingDelegate_);
+
+    // OBS and Scene Sources Dock install row widgets after model signals are
+    // emitted. Queue one refresh so newly created rows do not wait for polling.
+    observedModel_ = sourceTree_->model();
+    if (observedModel_) {
+        const auto refresh = [this]() { scheduleRefresh(); };
+        connect(observedModel_, &QAbstractItemModel::modelReset, this, refresh);
+        connect(observedModel_, &QAbstractItemModel::rowsInserted, this, refresh);
+        connect(observedModel_, &QAbstractItemModel::rowsRemoved, this, refresh);
+        connect(observedModel_, &QAbstractItemModel::rowsMoved, this, refresh);
+    }
 }
 
 void LivePreviewManager::restoreSizingDelegate()
 {
+    if (observedModel_)
+        disconnect(observedModel_, nullptr, this, nullptr);
+    observedModel_.clear();
+
     if (sourceTree_ && sizingDelegate_ && sourceTree_->itemDelegate() == sizingDelegate_)
         sourceTree_->setItemDelegate(originalSourceDelegate_);
 
@@ -323,10 +387,11 @@ void LivePreviewManager::notifyRowSizeHintChanged(const QModelIndex &index)
 
 void LivePreviewManager::scheduleRefresh(int delayMs)
 {
-    QTimer::singleShot(delayMs, this, [this]() {
-        if (started_)
-            refreshRows();
-    });
+    if (!started_)
+        return;
+    if (scheduledRefreshTimer_.isActive() && scheduledRefreshTimer_.remainingTime() <= delayMs)
+        return;
+    scheduledRefreshTimer_.start(delayMs);
 }
 
 bool LivePreviewManager::collectSceneItemCallback(obs_scene_t *, obs_sceneitem_t *item, void *param)
@@ -359,6 +424,12 @@ bool LivePreviewManager::collectSceneItemCallback(obs_scene_t *, obs_sceneitem_t
 std::vector<obs_sceneitem_t *> LivePreviewManager::currentSceneItems() const
 {
     std::vector<obs_sceneitem_t *> items;
+    if (pinned_) {
+        if (sourceTree_ && sourceTree_->model())
+            for (int row = 0; row < sourceTree_->model()->rowCount(); ++row)
+                items.push_back(scene_sources_bridge::resolve(sourceTree_->model()->index(row, 0).data(scene_sources_bridge::itemRole).toMap()));
+        return items;
+    }
 
     obs_source_t *sceneSource = nullptr;
     if (obs_frontend_preview_program_mode_active())
@@ -379,6 +450,9 @@ obs_sceneitem_t *LivePreviewManager::sceneItemForIndex(const QModelIndex &index)
 {
     if (!index.isValid() || index.parent().isValid())
         return nullptr;
+    if (pinned_)
+        return sourceTree_ && index.model() == sourceTree_->model()
+            ? scene_sources_bridge::resolve(index.data(scene_sources_bridge::itemRole).toMap()) : nullptr;
 
     std::vector<obs_sceneitem_t *> items = currentSceneItems();
     const int row = index.row();
@@ -486,8 +560,6 @@ void LivePreviewManager::injectPreviewForRow(const QModelIndex &index, QWidget *
     preview->show();
     preview->raise();
 
-    sourceTree_->doItemsLayout();
-    sourceTree_->viewport()->update();
     scheduleRefresh(0);
 }
 
@@ -511,16 +583,20 @@ void LivePreviewManager::positionPreviewForRow(const QModelIndex &index, QWidget
     const int previewHeight = std::max(54, qRound(static_cast<double>(previewWidth) * kPreviewHeight / kPreviewWidth));
 
     const int desiredRowHeight = originalRowHeight + previewHeight + kPreviewGap + kPreviewBottomPadding;
-    layout->setContentsMargins(left, top, right,
-                               bottom + previewHeight + kPreviewGap + kPreviewBottomPadding);
-    rowWidget->setProperty(kDesiredRowHeight, desiredRowHeight);
-    rowWidget->setMinimumHeight(std::max(rowWidget->property(kOriginalMinimumHeight).toInt(), desiredRowHeight));
-    notifyRowSizeHintChanged(index);
+    if (rowWidget->property(kDesiredRowHeight).toInt() != desiredRowHeight) {
+        layout->setContentsMargins(left, top, right,
+                                   bottom + previewHeight + kPreviewGap + kPreviewBottomPadding);
+        rowWidget->setProperty(kDesiredRowHeight, desiredRowHeight);
+        rowWidget->setMinimumHeight(std::max(rowWidget->property(kOriginalMinimumHeight).toInt(), desiredRowHeight));
+        notifyRowSizeHintChanged(index);
+        layoutPending_ = true;
+    }
 
     const int x = left + std::max(0, (rowWidget->width() - left - right - previewWidth) / 2);
     const int y = std::max(top, rowWidget->height() - bottom - kPreviewBottomPadding - previewHeight);
-    preview->setGeometry(x, y, previewWidth, previewHeight);
-    preview->raise();
+    const QRect geometry(x, y, previewWidth, previewHeight);
+    if (preview->geometry() != geometry)
+        preview->setGeometry(geometry);
 }
 
 void LivePreviewManager::restoreRowHeight(QWidget *rowWidget)
@@ -571,10 +647,7 @@ void LivePreviewManager::removePreviewFromRow(const QModelIndex &index, QWidget 
 
     if (changed) {
         notifyRowSizeHintChanged(index);
-        if (sourceTree_) {
-            sourceTree_->doItemsLayout();
-            sourceTree_->viewport()->update();
-        }
+        layoutPending_ = true;
     }
 }
 
@@ -674,6 +747,8 @@ void LivePreviewManager::refreshRows()
 {
     if (!started_ || !mainWindow_)
         return;
+    if (!pinned_) refreshPinnedViews();
+    else if (sourceTree_ && !sourceTree_->isVisible()) { clearInjectedUi(); return; }
 
     if (!sourceTree_)
         locateSourceTree();
@@ -681,7 +756,7 @@ void LivePreviewManager::refreshRows()
         return;
 
     std::vector<obs_sceneitem_t *> items = currentSceneItems();
-    migrateLegacySettingsIfNeeded(items);
+    if (!pinned_) migrateLegacySettingsIfNeeded(items);
 
     QAbstractItemModel *model = sourceTree_->model();
     const int rows = model->rowCount(QModelIndex{});
@@ -719,6 +794,7 @@ void LivePreviewManager::refreshRows()
     }
 
     releaseSceneItems(items);
+    applyPendingLayout();
 }
 
 void LivePreviewManager::clearInjectedUi()
@@ -734,6 +810,18 @@ void LivePreviewManager::clearInjectedUi()
             removePreviewFromRow(index, rowWidget);
             removeQuickButtonFromRow(rowWidget);
         }
+    }
+    applyPendingLayout();
+}
+
+void LivePreviewManager::applyPendingLayout()
+{
+    if (!layoutPending_)
+        return;
+    layoutPending_ = false;
+    if (sourceTree_) {
+        sourceTree_->doItemsLayout();
+        sourceTree_->viewport()->update();
     }
 }
 
@@ -754,13 +842,13 @@ void LivePreviewManager::maybeInjectContextAction(QMenu *menu)
     if (!menu || !mainWindow_ || menu->property(kMenuMarker).toBool())
         return;
 
-    if (menu->parentWidget() != mainWindow_)
-        return;
-
     if (!sourceTree_)
         locateSourceTree();
-
-    const QModelIndex index = contextIndexUnderCursor();
+    const auto markedIndex = menu->property(scene_sources_bridge::menuIndexProperty).value<QPersistentModelIndex>();
+    if (pinned_) {
+        if (!sourceTree_ || !markedIndex.isValid() || markedIndex.model() != sourceTree_->model()) return;
+    } else if (markedIndex.isValid() || menu->property("sceneSourcesSceneMenu").toBool() || menu->parentWidget() != mainWindow_) return;
+    const QModelIndex index = pinned_ ? QModelIndex(markedIndex) : contextIndexUnderCursor();
     if (!index.isValid())
         return;
 

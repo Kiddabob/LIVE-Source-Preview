@@ -4,15 +4,17 @@ A third-party plugin for OBS Studio that adds optional live video previews direc
 
 > Live Source Preview is an independent third-party plugin and is not affiliated with or endorsed by the OBS Project.
 
-**Release:** 1.1.0  
-**Platform:** Windows x64  
-**Tested with:** OBS Studio 32.2.1
+**Release:** 1.3.0<br>
+**Platform:** Windows x64<br>
+**Tested with:** OBS Studio 32.2.2 and 33.0.1
 
 ## What it does
 
 Right-click a video source and open **Live Preview**. From there you can enable **Live Preview in This Scene** and optionally show a **Quick Toggle Button** beside OBS's normal Visibility and Lock controls.
 
 When enabled, the source row expands and displays a 160x90 live preview underneath the normal source controls. The preview is designed for checking a source **before making it visible in the scene**. For example, an HDMI capture from another laptop can remain hidden from Program while its incoming picture is still monitored in the Sources list.
+
+Version 1.3.0 also supports source lists provided by the separate Scene Sources Dock plugin. Existing previews in other open scene docks stay in place when the active OBS scene changes. On the main Sources list, a preview that appears during a transition is no longer cleared and recreated when that transition finishes. Refreshes and row layout updates are grouped to reduce repeated work.
 
 ## Scene-specific behaviour
 
@@ -51,6 +53,7 @@ The button uses a small monitor/play icon. Click it once to enable the inline pr
 - Expanded preview rows include a small bottom clearance so OBS row separators stay below the preview.
 - Video sources only.
 - Sources nested inside expanded OBS Groups are supported.
+- Compatible with Scene Sources Dock 0.2.2 and its additional scene lists (installed separately).
 
 ### Upgrading from v1.0.x
 
@@ -117,13 +120,13 @@ or directly:
 pwsh .\scripts\Build-Windows.ps1
 ```
 
-The build script downloads the official OBS plugin-template build helpers, builds against the pinned OBS Studio 32.2.1 source/dependency set, and places the outputs under `dist\`.
+The build script downloads the official OBS plugin-template build helpers, builds against the pinned OBS Studio 32.2.2 source/dependency set, and places the outputs under `dist\`.
 
 Expected outputs:
 
 ```text
 dist\obs-plugins\64bit\live-source-preview.dll
-dist\Live-Source-Preview-v1.1.0-Windows-x64-Setup.exe
+dist\Live-Source-Preview-v1.3.0-Windows-x64-Setup.exe
 ```
 
 For local DLL installation without creating the installer:
@@ -148,7 +151,7 @@ The workflow also runs on pushes to `main`/`master` and tags beginning with `v`.
 
 ## Compatibility
 
-Version 1.1.0 targets **OBS Studio 32.2.1 on Windows x64**.
+Version 1.3.0 targets **Windows x64** and was tested with OBS Studio 32.2.2 and 33.0.1.
 
 The rendering uses public libobs APIs, but the Sources-list integration necessarily interacts with OBS's Qt frontend widgets because the frontend API does not expose a dedicated source-context-menu extension point. A future OBS UI change may therefore require a compatibility update.
 
